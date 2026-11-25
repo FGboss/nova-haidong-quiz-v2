@@ -1,4 +1,4 @@
-// aiGrader.js —— 音频场景专项·主观题智能评分引擎（2026-11）
+// aiGrader.js —— 音频/液晶专项·主观题智能评分引擎（2026-11）
 //
 // 设计目标：
 //   1. 按题库现有的 examineRule（分项评分细则）+ explain（参考答案）逐项给分，
@@ -20,7 +20,7 @@ const GRADER_VERSION = 2;
 // ===== 配置 =====
 const CONFIG = {
   enabled: process.env.AI_GRADER_ENABLED !== 'false',
-  panels: String(process.env.AI_GRADER_PANELS || 'audio').split(',').map(s => s.trim()).filter(Boolean),
+  panels: String(process.env.AI_GRADER_PANELS || 'audio,lcd').split(',').map(s => s.trim()).filter(Boolean),
   provider: String(process.env.AI_GRADER_PROVIDER || 'auto').toLowerCase(), // auto | local | llm
   baseUrl: String(process.env.AI_GRADER_BASE_URL || 'https://open.bigmodel.cn/api/paas/v4').replace(/\/+$/, ''),
   apiKey: process.env.AI_GRADER_API_KEY || '',
@@ -39,19 +39,20 @@ function activeProvider() {
   return CONFIG.apiKey ? 'llm' : 'local'; // auto
 }
 
-// ===== 本地知识库 =====
-let _kb = null;
-function loadKB() {
-  if (_kb) return _kb;
+// ===== 本地知识库（按板块分目录：knowledge/<panel>/kb.json） =====
+// 液晶卷不能引用音频知识库，否则给分依据与参考条目会串味。
+const _kbCache = {};
+function loadKB(panel = 'audio') {
+  const key = String(panel || 'audio');
+  if (_kbCache[key]) return _kbCache[key];
   try {
-    const p = path.join(__dirname, 'knowledge', 'audio', 'kb.json');
+    const p = path.join(__dirname, 'knowledge', key, 'kb.json');
     const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
-    _kb = Array.isArray(raw.entries) ? raw.entries : [];
+    _kbCache[key] = Array.isArray(raw.entries) ? raw.entries : [];
   } catch (e) {
-    console.error('[aiGrader] kb load failed:', e.message);
-    _kb = [];
+    if (!_kbCache[key]) _kbCache[key] = [];
   }
-  return _kb;
+  return _kbCache[key];
 }
 
 // ===== 文本处理工具 =====
@@ -119,19 +120,70 @@ const LEXICON_ALIASES = [
   ['中控', ['中央控制']]
 ];
 
-function expand(text) {
+// 液晶板块术语表（与音频分离，避免跨板块术语误判）
+const LCD_LEXICON = [
+  '液晶', '光阀', '背光', '背光源', '背板', '反射片', '灯条', '灯珠', '扩散板', '扩散片', '膜片',
+  '增亮膜', '中框', '前框', '前壳', '玻璃', 'opencell', 'oc', 't-con', 'tcon', '时序', '驱动',
+  'x-board', 'cof', '灯影', '漏光', 'mura', '灰阶', '灰度', '侧入式', '直下式', '导光板',
+  '混光距离', '亮度', '对比度', '均匀性', '色域', '色深', '分辨率', '刷新率', '拼缝', '拼接',
+  '恒流', '恒压', '电流', '电压', '功率', '灯串', '串联', '并联', '上件', '单路', '双路',
+  '反激', 'flyback', 'llc', '谐振', '正激', 'pfc', '拓扑', '隔离', '耐压', '高压电容',
+  '三合一', '电源板', '主板', '拼接板', '屏参', '屏线', 'lvds', 'vbyone', 'vbo', '4k', '2k',
+  '三星', 'lg', '华星', '百星', '认证', 'ccc', 'cqc', 'cb', 'ce', 'ul', 'fcc', '安规', 'emc',
+  '静电', '放电', '分配器', '矩阵', '拼接处理器', '拼控', '解码器', '网口', '网线', 'hdbaset',
+  'hdmi', '光纤', '交换机', '中继', '232', '串口', '级联', '指示灯', '快闪', '慢闪', '常亮',
+  '升级', '固件', 'u盘', '根目录', '序列号', '校正', '色差', '预案', '开窗', '调度', '电视墙',
+  '监控', '摄像头', 'ipc', '售后', '客户', '行业', '组装厂', '批发商', '工程商', '商用显示',
+  '广告机', '触摸', '报价', '投标', '售前', '验收', 'did', 'pva', 'ips', 'tn', 'oled',
+  '偏光片', '彩色滤光片', 'tft', 'ccfl', 'led', '多屏宝', '延长器', '光模块', '接收卡', '发送卡'
+];
+
+const LCD_ALIASES = [
+  ['液晶', ['lcd']],
+  ['背光', ['背光模组', 'blu']],
+  ['灯条', ['led灯条', '灯带']],
+  ['t-con', ['tcon', '时序控制器']],
+  ['屏线', ['排线', 'lvds线']],
+  ['屏参', ['屏参数', '屏参协议']],
+  ['主板', ['拼接主板', '液晶拼接主板']],
+  ['拼接板', ['拼接主板']],
+  ['三合一', ['三合一板', '三合一主板']],
+  ['拼接处理器', ['拼控', '图像处理器']],
+  ['矩阵', ['视频矩阵']],
+  ['分配器', ['视频分配器']],
+  ['解码器', ['解码']],
+  ['序列号', ['序列码', 'sn']],
+  ['高压电容', ['电容']],
+  ['静电手套', ['防静电手套', '静电手环']],
+  ['恒流', ['恒流驱动']],
+  ['反激', ['flyback']],
+  ['谐振', ['llc']],
+  ['校正', ['色差校正', '色彩校正']]
+];
+
+function panelOfQuestion(question) {
+  if (question && question.panel) return String(question.panel);
+  const examId = String((question && question.examId) || '').toLowerCase();
+  if (examId.startsWith('lcd')) return 'lcd';
+  if (examId.startsWith('audio')) return 'audio';
+  return 'audio';
+}
+
+function expand(text, panel = 'audio') {
   let t = String(text || '').toLowerCase();
-  for (const [base, alts] of LEXICON_ALIASES) {
+  const aliases = panel === 'lcd' ? LCD_ALIASES : LEXICON_ALIASES;
+  for (const [base, alts] of aliases) {
     if (t.includes(base)) t += ' ' + alts.join(' ');
     for (const a of alts) if (t.includes(a.toLowerCase())) t += ' ' + base;
   }
   return t;
 }
 
-function conceptsIn(text) {
-  const low = expand(text);
+function conceptsIn(text, panel = 'audio') {
+  const low = expand(text, panel);
   const found = new Set();
-  for (const term of LEXICON) {
+  const lexicon = panel === 'lcd' ? LCD_LEXICON : LEXICON;
+  for (const term of lexicon) {
     if (low.includes(term)) found.add(term);
   }
   return found;
@@ -171,10 +223,19 @@ function parseRubricItems(question) {
     // 跳过「合计15分」「共15分」这类汇总句
     if (/^(按要点分项评分|分项评分|评分细则)?[：:]?\s*(合计|共|总计)\s*\d/.test(p)) continue;
     if (/^(合计|共|总计)\s*\d/.test(p)) continue;
-    const m = p.match(/(\d+(?:\.\d+)?)\s*分/);
-    if (!m) continue;
-    const point = parseFloat(m[1]);
-    if (!(point > 0) || point > max) continue;
+    // 取本项分值：优先识别「共N分」这类小结，否则取本段最大分值；
+    // 排除「扣N分/少N分/错N分」等扣分描述，避免把扣分当权重。
+    const nums = [];
+    const re = /(\d+(?:\.\d+)?)\s*分/g;
+    let m2;
+    while ((m2 = re.exec(p))) {
+      const before = p.slice(Math.max(0, m2.index - 2), m2.index);
+      if (/扣|少|错/.test(before)) continue;
+      const v = parseFloat(m2[1]);
+      if (v > 0 && v <= max) nums.push(v);
+    }
+    if (!nums.length) continue;
+    const point = Math.max(...nums);
     const text = p.replace(/^[：:，,\s]+/, '').trim();
     if (text.length < 4) continue;
     items.push({ text, max: point });
@@ -215,8 +276,9 @@ function numericCoverage(required, answerSet) {
 // ===== 本地评分：单题 =====
 function gradeQuestionLocal(question, answer) {
   const max = Number(question.points) || 10;
+  const panel = panelOfQuestion(question);
   const ans = String(answer || '').trim().slice(0, CONFIG.maxAnswerChars);
-  const ansConcepts = conceptsIn(ans);
+  const ansConcepts = conceptsIn(ans, panel);
   const ansBigrams = bigrams(ans);
   const ansNums = numTokens(ans);
   const clauses = referenceClauses(question.explain);
@@ -224,7 +286,7 @@ function gradeQuestionLocal(question, answer) {
   // 逐条计算参考答案要点的覆盖度（连续值，避免一刀切）
   const clauseInfo = clauses.map(c => {
     const cB = bigrams(c);
-    const cC = conceptsIn(c);
+    const cC = conceptsIn(c, panel);
     const cN = numTokens(c);
     const bCov = containment(cB, ansBigrams);
     const cCov = cC.size ? intersectSize(cC, ansConcepts) / cC.size : bCov;
@@ -246,7 +308,7 @@ function gradeQuestionLocal(question, answer) {
   const refNums = new Set();
   const refBigrams = new Set();
   for (const c of clauses) {
-    for (const x of conceptsIn(c)) refConcepts.add(x);
+    for (const x of conceptsIn(c, panel)) refConcepts.add(x);
     for (const x of numTokens(c)) refNums.add(x);
     for (const x of bigrams(c)) refBigrams.add(x);
   }
@@ -255,7 +317,7 @@ function gradeQuestionLocal(question, answer) {
 
   const items = parseRubricItems(question).map(it => {
     const itB = bigrams(it.text);
-    const itConcepts = conceptsIn(it.text);
+    const itConcepts = conceptsIn(it.text, panel);
     // 只把「细则里有、参考答案里也有」的术语当作必答要点
     let required = [...itConcepts].filter(c => refConcepts.has(c));
     if (required.length === 0) required = [...itConcepts];
@@ -341,17 +403,17 @@ function gradeQuestionLocal(question, answer) {
 }
 
 // ===== 知识库检索 =====
-function searchKB(question, topK = 3) {
-  const entries = loadKB();
+function searchKB(question, panel = 'audio', topK = 3) {
+  const entries = loadKB(panel);
   if (!entries.length) return [];
   const q = `${question.category || ''} ${question.question || ''} ${question.examineRule || ''}`;
   const qb = bigrams(q);
-  const qc = conceptsIn(q);
+  const qc = conceptsIn(q, panel);
   const scored = [];
   for (const e of entries) {
     if (e.id === 'answer:' + question.id) continue; // 自身参考答案已单独提供
     const eb = bigrams(`${e.title || ''} ${(e.tags || []).join(' ')} ${e.text || ''}`);
-    const ec = conceptsIn(`${e.title || ''} ${(e.tags || []).join(' ')} ${e.text || ''}`);
+    const ec = conceptsIn(`${e.title || ''} ${(e.tags || []).join(' ')} ${e.text || ''}`, panel);
     let s = jaccard(qb, eb) * 2;
     if (qc.size && ec.size) {
       let inter = 0;
@@ -409,12 +471,15 @@ ANSWER>>>
 {"items":[{"point":"细则评分项","max":3,"score":2.5,"reason":"给分或扣分依据"}],"missing":["缺失要点"],"comment":"不超过80字的总体评价","confidence":0.8}`;
 }
 
-async function callLLM(question, answer, kbRefs) {
+async function callLLM(question, answer, kbRefs, panel = 'audio') {
+  const role = panel === 'lcd'
+    ? '你是嗨动液晶拼接产品线的资深技术考官，评分严谨、客观、可解释。你只输出 JSON。'
+    : '你是嗨动音频产品线的资深技术考官，评分严谨、客观、可解释。你只输出 JSON。';
   const body = {
     model: CONFIG.model,
     temperature: 0,
     messages: [
-      { role: 'system', content: '你是嗨动音频产品线的资深技术考官，评分严谨、客观、可解释。你只输出 JSON。' },
+      { role: 'system', content: role },
       { role: 'user', content: buildLLMPrompt(question, answer, kbRefs) }
     ]
   };
@@ -489,6 +554,7 @@ async function gradeRecord(record) {
   if (!questions.length) return null;
 
   const provider = activeProvider();
+  const panel = record.panel || 'audio';
   const answers = record.answers || {};
   const perQuestion = {};
   let shortTotal = 0;
@@ -497,12 +563,12 @@ async function gradeRecord(record) {
 
   for (const q of questions) {
     const answer = answers[q.id];
-    const kbRefs = searchKB(q);
+    const kbRefs = searchKB(q, panel);
     for (const r of kbRefs) if (!kbUsed.find(x => x.title === r.title)) kbUsed.push(r);
     let result;
     if (provider === 'llm') {
       try {
-        result = normalizeLLMResult(q, await callLLM(q, answer || '', kbRefs));
+        result = normalizeLLMResult(q, await callLLM(q, answer || '', kbRefs, panel));
         result.references = kbRefs;
       } catch (e) {
         console.error(`[aiGrader] LLM 评分失败，降级本地引擎 (${q.id}):`, e.message);

@@ -25,9 +25,9 @@ function reminderBanner(compact){
     <span>${REMINDER_TEXT}</span>
   </div>`;
 }
-const PANEL_LABELS = { newbie:'新人专项', training:'新人培训专项（祥雨/伟桀）', tech:'技术进阶', sales:'销售进阶', client:'客户端考核', new_product:'新品考核', scene:'场景化赋能专项', audio:'音频场景专项' };
-const PANEL_COLORS = { newbie:'newbie', training:'training', tech:'tech', sales:'sales', client:'client', new_product:'new-product', scene:'scene', audio:'audio' };
-const PANEL_ICONS = { newbie:'📚', training:'🎓', tech:'🔧', sales:'💼', client:'🏢', new_product:'🆕', scene:'🎯', audio:'🎧' };
+const PANEL_LABELS = { newbie:'新人专项', training:'新人培训专项（祥雨/伟桀）', tech:'技术进阶', sales:'销售进阶', client:'客户端考核', new_product:'新品考核', scene:'场景化赋能专项', audio:'音频场景专项', lcd:'液晶板块深度专项考核' };
+const PANEL_COLORS = { newbie:'newbie', training:'training', tech:'tech', sales:'sales', client:'client', new_product:'new-product', scene:'scene', audio:'audio', lcd:'lcd' };
+const PANEL_ICONS = { newbie:'📚', training:'🎓', tech:'🔧', sales:'💼', client:'🏢', new_product:'🆕', scene:'🎯', audio:'🎧', lcd:'📺' };
 const PANEL_DESCS = {
   newbie:'3周系统培训考核，每日一考+周考，15套试卷覆盖产品基础知识',
   training:'嗨动产品线新人培训考核，5大产品系列，按百分比评分+随机出题',
@@ -36,11 +36,12 @@ const PANEL_DESCS = {
   client:'客户现场培训考核，按产品系列出题，模拟纸质试卷模式',
   new_product:'新品培训考核，持续更新中',
   scene:'音视频集成场景化赋能：8周任务卡 + 5场闯关式考核 + 结业答辩，独立通过线',
-  audio:'嗨动音频产品线上知识考核：10场递进式闯关（基础理论→拾音→处理→功放→线材→声场→方案→展厅→选型→综合实战），单场100分、通过线80分'
+  audio:'嗨动音频产品线上知识考核：10场递进式闯关（基础理论→拾音→处理→功放→线材→声场→方案→展厅→选型→综合实战），单场100分、通过线80分',
+  lcd:'液晶板块深度培训 1-3 讲专项考核：行业与客户→液晶原理与主板→方案与售后，3 场递进式闯关，单场100分、通过线90分，简答题AI评分+导师复核'
 };
 const SCENE_EXAM_LABELS = { sceneT1:'阶段测一 · 集成全景与产品地图', sceneT2:'阶段测二 · 会议室拓扑与配单', sceneT3:'阶段测三 · 展厅拓扑与配单', sceneT4:'阶段测四 · 需求澄清与跨系统配单', sceneFinal:'结业综合测试' };
 const TYPE_LABELS = { single:'单选题', multiple:'多选题', fill:'填空题', judge:'判断题', short:'简答题' };
-const GATED_PANELS = ['scene', 'audio'];
+const GATED_PANELS = ['scene', 'audio', 'lcd'];
 function isGatedPanel(panel){ return GATED_PANELS.includes(panel); }
 
 // ===== 状态 =====
@@ -81,6 +82,7 @@ let state = {
   scoringFilter:'unscored',
   // 音频专项闯关状态
   audioStatus:null,
+  lcdStatus:null,
 };
 
 // ===== 工具函数 =====
@@ -504,7 +506,7 @@ async function renderHome(app){
   } catch(e) { console.error('load modules:', e); }
 
   // Build panel list
-  const fixedPanels = ['newbie', 'training', 'tech', 'sales', 'client', 'scene', 'audio'];
+  const fixedPanels = ['newbie', 'training', 'tech', 'sales', 'client', 'scene', 'audio', 'lcd'];
   const dynamicPanels = [];
   for (const [id, mod] of Object.entries(state.modules.fixedModules || {})) {
     if (fixedPanels.includes(id)) continue;
@@ -567,6 +569,11 @@ function renderPanelCard(panel){
         <span class="badge badge-audio">10场闯关卷</span>
         <span class="badge badge-audio">269道题</span>
         <span class="badge badge-audio">通过线80</span>
+      </div>` : panel === 'lcd' ? `
+      <div class="panel-meta">
+        <span class="badge badge-lcd">3讲闯关卷</span>
+        <span class="badge badge-lcd">25题/场</span>
+        <span class="badge badge-lcd">通过线90</span>
       </div>` : `
       <div class="panel-meta">
         <span class="badge badge-${panel}">${examCounts[panel]||8}套考试</span>
@@ -607,6 +614,10 @@ async function enterPanel(panel, panelName, panelIcon){
     if (panel === 'audio'){
       const st = await api('/api/audio/status');
       if (st && st.success) state.audioStatus = st;
+    }
+    if (panel === 'lcd'){
+      const st = await api('/api/lcd/status');
+      if (st && st.success) state.lcdStatus = st;
     }
     const attRes = await api(`/api/attempts/${encodeURIComponent(state.currentUser.name)}`);
     if (attRes.success){
@@ -650,6 +661,11 @@ function renderPanel(app){
   // 音频场景专项：10 场闯关独立渲染
   if (panel === 'audio'){
     renderAudioPanel(app);
+    return;
+  }
+  // 液晶板块深度专项：3 场闯关独立渲染
+  if (panel === 'lcd'){
+    renderLcdPanel(app);
     return;
   }
   // 场景化赋能专项：独立渲染（顶层推进区 + 固定卷考试 + 结业答辩）
@@ -727,12 +743,12 @@ function renderExamList(exams){
     if (locked) badge = '<span class="badge badge-danger">🔒 未解锁</span>';
     else if (blocked) badge = '<span class="badge badge-danger">已达上限</span>';
     else if (isScene && e._status === 'passed') badge = '<span class="badge badge-success">✓ 已通过</span>';
-    else if (isScene && e._status === 'pending') badge = '<span class="badge badge-warning">待导师评分</span>';
+    else if (isScene && e._status === 'pending') badge = panel === 'lcd' ? '<span class="badge badge-warning">AI 评分中</span>' : '<span class="badge badge-warning">待导师评分</span>';
     else if (isScene && e._status === 'failed') badge = '<span class="badge badge-danger">未通过</span>';
     else badge = '<span class="badge badge-success">可答题</span>';
 
     const parts = [`${e.totalQuestions}题`, `${e.duration}分钟`];
-    if (isScene) parts.push(`通过${e.passScore || 80}分`);
+    if (isScene) parts.push(`通过${e.passScore || (panel === 'lcd' ? 90 : 80)}分`);
     if (isScene && e._bestScore !== null && e._bestScore !== undefined) parts.push(`最佳${e._bestScore}分`);
     parts.push(e._attempts > 0 ? `已答${e._attempts}次` : '未答');
     if (locked) parts.push('需先通过上一场');
@@ -770,7 +786,7 @@ async function startExam(examId){
       if (res.bestRecord) showToast(`历史最佳成绩：${res.bestRecord.score}分`,'info');
     } else if (res && res.locked){
       showToast(res.message || res.error || '请先通过上一场考核','warning');
-      if (res.bestRecord) showToast(`上一场最佳成绩：${res.bestRecord.score}分${res.bestRecord.passed ? (res.bestRecord.mentorScored ? '（已通过）' : '（待导师评分）') : ''}`,'info');
+      if (res.bestRecord) showToast(`上一场最佳成绩：${res.bestRecord.score}分${res.bestRecord.passed ? (res.bestRecord.mentorScored ? '（已通过）' : (state.panel === 'lcd' ? '（AI 评分中/待复核）' : '（待导师评分）')) : ''}`,'info');
     } else {
       showToast((res && (res.error || res.message)) || '开始考试失败，请稍后重试','error');
     }
@@ -1155,7 +1171,7 @@ function goHome(){
 // ===== 模块辅助函数 =====
 function getAllModuleIds(){
   // scene / audio 为固定整卷专项模块（无 bankIds），但需参与导师记录/评分/看板统计
-  const ids = ['newbie', 'training', 'tech', 'sales', 'client', 'scene', 'audio'];
+  const ids = ['newbie', 'training', 'tech', 'sales', 'client', 'scene', 'audio', 'lcd'];
   for (const [id, mod] of Object.entries(state.modules.fixedModules || {})) {
     if (ids.includes(id)) continue;
     if ((mod.bankIds || []).length > 0) ids.push(id);
@@ -1850,7 +1866,7 @@ function renderQBankContent(){
 
   // 固定整卷专项不开放增删改（避免误删导致整卷题量不足），但应可查看与导出。
   // 场景化 5 场共用一个题库文件；音频专项 10 场各自成卷，均纳入题库管理只读展示。
-  const READONLY_PANELS = ['audio'];
+  const READONLY_PANELS = ['audio', 'lcd'];
   const panels = getAllModuleIds().filter(p => p !== 'scene');
   let totalQ = 0;
   for (const p of panels){
@@ -3739,6 +3755,77 @@ async function renderAudioPanel(app){
         ${isManager
           ? '导师/管理员：点击任意一场即按正常流程发卷（题干不含答案，与学员一致）；中途退出不产生记录，答案与解析请到「题库管理」查看'
           : `每场最多 ${MAX_ATTEMPTS} 次尝试机会 · 每次答题题目与选项顺序随机打乱 · 上一场未通过前下一场保持锁定`}
+      </div>
+      ${isManager ? `<div style="text-align:center;margin-top:14px"><button class="btn btn-outline" onclick="APP.openSceneScoring()">📝 进入主观题评分管理</button></div>` : ''}
+    </div>`;
+  app.innerHTML = html;
+
+  $$('.exam-item:not(.blocked)').forEach(el => {
+    el.addEventListener('click', () => startExam(el.dataset.examId));
+  });
+}
+
+// ===== 液晶板块深度专项面板（3 场闯关） =====
+async function renderLcdPanel(app){
+  const user = state.currentUser;
+  const isManager = (user.role === 'mentor' || user.role === 'admin');
+  const exams = state.exams || [];
+  const baseUrl = getBaseUrl();
+
+  let st = state.lcdStatus;
+  if (!st || !st.exams){
+    try{ const r = await api('/api/lcd/status'); if (r && r.success){ st = r; state.lcdStatus = r; } }catch(e){ console.error('lcd status:', e); }
+  }
+  const statusMap = {};
+  if (st) for (const s of (st.exams || [])) statusMap[s.id] = s;
+  const examsView = exams.map(e => {
+    const s = statusMap[e.id];
+    return s ? { ...e, _locked: !s.unlocked, _status: s.status, _pending: s.pending, _bestScore: s.bestScore } : e;
+  });
+  // 导师/管理员不受闯关锁限制，可逐场检查试卷（不产生答题记录）
+  if (isManager) examsView.forEach(e => { e._locked = false; e._blocked = false; });
+  const passedCount = ((st && st.exams) || []).filter(x => x.qualified).length;
+  const allPassed = !!(st && st.allPassed);
+
+  const header = `
+    <div class="header">
+      <div class="header-inner">
+        <div>
+          <div class="nav-back" onclick="APP.goHome()">← 返回首页</div>
+          <h1 style="margin-top:4px">📺 液晶板块深度专项考核</h1>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <button class="qr-btn qr-btn-white" onclick="APP.showQRModal('液晶板块深度专项考核','${baseUrl}?panel=lcd','扫码直接进入液晶板块深度专项考核')" title="扫码分享此模块">📱</button>
+          <span style="font-size:13px;opacity:.9">${escapeHtml(user.name)}</span>
+          <button class="btn btn-outline btn-sm" style="color:#fff;border-color:rgba(255,255,255,.3);margin-left:8px" onclick="APP.goHome()">返回</button>
+        </div>
+      </div>
+    </div>`;
+
+  const sections = renderExamList(examsView);
+
+  let html = `
+    ${header}
+    <div class="container">
+      ${reminderBanner(false)}
+      <div style="background:#ecfeff;border:1px solid #a5f3fc;border-radius:10px;padding:12px 16px;margin-bottom:14px">
+        <div style="font-weight:700;color:#0e7490;margin-bottom:4px">📺 液晶板块深度培训 · 1-3 讲专项闯关</div>
+        <div style="font-size:13px;color:#155e75;line-height:1.7">
+          共 3 场，分别对应第 1-3 讲；每场 25 题、满分 <b>100 分</b>、通过线 <b>90 分</b>。上一场达到 90 分并完成 AI 评分后，自动解锁下一场。<br>
+          每场仅 1 道简答题（20 分），由 AI 依据课程资料与评分细则自动评分并给出评分/扣分依据，导师可二次审核调整。
+        </div>
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px">
+        <span class="badge badge-lcd">已通过 ${passedCount} / 3 场</span>
+        <span class="badge badge-lcd">通过线 90 分</span>
+        <span class="badge badge-lcd">简答题 AI 评分 + 导师复核</span>
+        ${allPassed ? '<span class="badge badge-success">✓ 三讲全部通过</span>' : ''}
+      </div>
+      ${sections}
+      <div style="text-align:center;margin-top:20px;color:var(--text-sec);font-size:13px">
+        ${isManager
+          ? '导师/管理员：点击任意一场即按正常流程发卷（题干不含答案，与学员一致）；答案解析请到「题库管理」查看'
+          : `每场最多 ${MAX_ATTEMPTS} 次尝试机会 · 题目与选项顺序随机打乱 · 上一场未通过前下一场保持锁定`}
       </div>
       ${isManager ? `<div style="text-align:center;margin-top:14px"><button class="btn btn-outline" onclick="APP.openSceneScoring()">📝 进入主观题评分管理</button></div>` : ''}
     </div>`;

@@ -360,7 +360,7 @@ async function resumeAiScoring() {
     const records = await readRecordsCached();
     let queued = 0;
     for (const r of records) {
-      if (!r || r.panel !== 'audio') continue;
+      if (!r || !aiGrader.isEnabledForPanel(r.panel)) continue;
       if (r.scoreSource === 'human') continue; // 人工已评分的不动
       const ai = r.aiScoring;
       // 已评分但引擎版本落后（细则解析/给分逻辑修复过）时自动重评一次
@@ -495,7 +495,8 @@ async function initModuleConfig() {
     sales: { id: 'sales', name: '销售进阶', icon: '💼', desc: '按产品系列考核，侧重方案搭配、选型推荐和场景应用能力', bankIds: [] },
     client: { id: 'client', name: '客户端考核', icon: '🏢', desc: '客户现场培训考核，按产品系列出题，模拟纸质试卷模式', bankIds: [] },
     new_product: { id: 'new_product', name: '新品考核', icon: '🆕', desc: '新品培训考核，持续更新中', bankIds: [] },
-    audio: { id: 'audio', name: '音频场景专项', icon: '🎧', desc: '嗨动音频产品10场递进式闯关考核：基础理论→拾音/处理/功放/线材/布局→场景方案→产品选型→综合实战', bankIds: [] }
+    audio: { id: 'audio', name: '音频场景专项', icon: '🎧', desc: '嗨动音频产品10场递进式闯关考核：基础理论→拾音/处理/功放/线材/布局→场景方案→产品选型→综合实战', bankIds: [] },
+    lcd: { id: 'lcd', name: '液晶板块深度专项考核', icon: '📺', desc: '液晶板块深度培训 1-3 讲专项考核：行业与客户→液晶原理与主板→方案与售后，3 场递进式闯关，通过线 90 分', bankIds: [] }
   };
   let changed = false;
   if (!config.fixedModules) { config.fixedModules = {}; changed = true; }
@@ -842,6 +843,13 @@ const EXAM_CONFIGS = {
     { id: 'audioT8', title: '第8场 · 展厅音频三大系统', panel: 'audio', stage: 8, duration: 60, questionFile: 'audio/audioT8.js', fixed: true, examIdFilter: 'audioT8', passScore: 80, totalQuestions: 23, distribution: { single: 5, multiple: 5, fill: 5, judge: 5, short: 3 } },
     { id: 'audioT9', title: '第9场 · 嗨动产品体系与选型应用', panel: 'audio', stage: 9, duration: 60, questionFile: 'audio/audioT9.js', fixed: true, examIdFilter: 'audioT9', passScore: 80, totalQuestions: 23, distribution: { single: 5, multiple: 5, fill: 5, judge: 5, short: 3 } },
     { id: 'audioT10', title: '第10场 · 综合方案设计与项目实战', panel: 'audio', stage: 10, duration: 90, questionFile: 'audio/audioT10.js', fixed: true, examIdFilter: 'audioT10', passScore: 80, totalQuestions: 38, distribution: { single: 15, multiple: 5, fill: 5, judge: 10, short: 3 } },
+  ],
+  // 液晶板块深度专项 · 3 场闯关式固定卷（依据《液晶板块深度培训》1-3 讲）
+  // 每卷 25 题、满分 100、通过线 90；简答题 1 道 20 分，沿用 AI 智能评分，导师可二次复核。
+  lcd: [
+    { id: 'lcdT1', title: '第1讲 · 行业与客户', panel: 'lcd', stage: 1, duration: 45, questionFile: 'lcd/lcdT1.js', fixed: true, examIdFilter: 'lcdT1', passScore: 90, totalQuestions: 25, distribution: { single: 10, multiple: 4, fill: 5, judge: 5, short: 1 } },
+    { id: 'lcdT2', title: '第2讲 · 液晶原理与主板', panel: 'lcd', stage: 2, duration: 50, questionFile: 'lcd/lcdT2.js', fixed: true, examIdFilter: 'lcdT2', passScore: 90, totalQuestions: 25, distribution: { single: 10, multiple: 4, fill: 5, judge: 5, short: 1 } },
+    { id: 'lcdT3', title: '第3讲 · 方案与售后', panel: 'lcd', stage: 3, duration: 50, questionFile: 'lcd/lcdT3.js', fixed: true, examIdFilter: 'lcdT3', passScore: 90, totalQuestions: 25, distribution: { single: 10, multiple: 4, fill: 5, judge: 5, short: 1 } }
   ]
 };
 
@@ -850,8 +858,10 @@ const EXAM_CONFIGS = {
 const SCENE_EXAM_SEQUENCE = ['sceneT1', 'sceneT2', 'sceneT3', 'sceneT4', 'sceneFinal'];
 // 音频场景专项 · 10 场闯关顺序（上一场达到 80 分且主观题已评分才解锁下一场）
 const AUDIO_EXAM_SEQUENCE = ['audioT1', 'audioT2', 'audioT3', 'audioT4', 'audioT5', 'audioT6', 'audioT7', 'audioT8', 'audioT9', 'audioT10'];
+// 液晶板块深度专项 · 3 场闯关顺序（通过线 90，AI 评分完成即生效，导师可二次复核）
+const LCD_EXAM_SEQUENCE = ['lcdT1', 'lcdT2', 'lcdT3'];
 // 所有采用「闯关解锁」的专项模块，统一由此表驱动
-const GATED_EXAM_SEQUENCES = { scene: SCENE_EXAM_SEQUENCE, audio: AUDIO_EXAM_SEQUENCE };
+const GATED_EXAM_SEQUENCES = { scene: SCENE_EXAM_SEQUENCE, audio: AUDIO_EXAM_SEQUENCE, lcd: LCD_EXAM_SEQUENCE };
 function isGatedPanel(panel) { return !!GATED_EXAM_SEQUENCES[panel]; }
 
 // 取一组记录中最终得分最高的一条（finalScore 优先，其次 autoScore）
@@ -871,10 +881,25 @@ function sceneRecordQualified(r) {
   return !qs.some(isManualScoredQuestion);
 }
 
+// 液晶板块专项单场「合格」：达到 90 分，且 AI 评分已完成（导师复核不是解锁前置条件，AI 分直接生效）
+function lcdRecordQualified(r) {
+  if (!r || !r.passed) return false;
+  if (r.mentorScored) return true;
+  const ai = r.aiScoring;
+  if (ai && ai.status === 'done') return true;
+  const qs = Array.isArray(r.questions) ? r.questions : [];
+  return !qs.some(isManualScoredQuestion);
+}
+
+// 按板块选择合格判定：液晶以 AI 分为准，其余闯关模块仍要求导师评分完成
+function recordQualifiedForPanel(panel, r) {
+  return panel === 'lcd' ? lcdRecordQualified(r) : sceneRecordQualified(r);
+}
+
 // ===== Fisher-Yates 洗牌 =====
 async function getAllExams() {
   const all = [];
-  for (const panel of ['newbie', 'tech', 'sales', 'client', 'training', 'scene', 'audio']) {
+  for (const panel of ['newbie', 'tech', 'sales', 'client', 'training', 'scene', 'audio', 'lcd']) {
     for (const exam of (EXAM_CONFIGS[panel] || [])) all.push({ ...exam });
   }
   const config = await getModuleConfig();
@@ -906,7 +931,7 @@ async function getAllExams() {
 }
 
 async function getAllPanels() {
-  const panels = ['newbie', 'tech', 'sales', 'client', 'training', 'scene', 'audio'];
+  const panels = ['newbie', 'tech', 'sales', 'client', 'training', 'scene', 'audio', 'lcd'];
   const config = await getModuleConfig();
   const meta = await db.readObj('new_product_meta.json');
   for (const [moduleId, mod] of Object.entries(config.fixedModules || {})) {
@@ -1062,7 +1087,7 @@ function isManualScoredQuestion(q) {
 }
 
 // ===== 面板中文名 =====
-const PANEL_LABELS = { newbie: '新人专项', tech: '技术进阶', sales: '销售进阶', client: '客户端考核', new_product: '新品考核', scene: '场景化赋能专项', audio: '音频场景专项' };
+const PANEL_LABELS = { newbie: '新人专项', tech: '技术进阶', sales: '销售进阶', client: '客户端考核', new_product: '新品考核', scene: '场景化赋能专项', audio: '音频场景专项', lcd: '液晶板块深度专项考核' };
 
 // ====== API 路由 ======
 
@@ -1571,13 +1596,14 @@ app.post('/api/start-exam', authMiddleware, rateLimit(60000, 15, req => 'ex:' + 
     if (seqIdx > 0) {
       const prevId = seq[seqIdx - 1];
       const prevRecords = records.filter(r => r.studentName === studentName && r.examId === prevId);
-      if (!prevRecords.some(sceneRecordQualified)) {
+      if (!prevRecords.some(r => recordQualifiedForPanel(exam.panel, r))) {
         const prevExam = allExams.find(e => e.id === prevId);
         const prevBest = bestRecordOf(prevRecords);
+        const hint = exam.panel === 'lcd' ? 'AI 评分完成' : '主观题需导师评分';
         return res.json({
           success: false,
           locked: true,
-          message: `请先通过「${prevExam ? prevExam.title : prevId}」（通过线 ${prevExam ? prevExam.passScore : 80} 分，主观题需导师评分）后再进行本场考核`,
+          message: `请先通过「${prevExam ? prevExam.title : prevId}」（通过线 ${prevExam ? prevExam.passScore : 80} 分，${hint}）后再进行本场考核`,
           prevExam: prevId,
           bestRecord: prevBest ? {
             id: prevBest.id,
@@ -2053,7 +2079,7 @@ app.post('/api/mentor/ai-backfill', mentorAuth, async (req, res) => {
   const records = await readRecordsCached();
   let queued = 0;
   for (const r of records) {
-    if (!r || r.panel !== 'audio' || r.scoreSource === 'human') continue;
+    if (!r || !aiGrader.isEnabledForPanel(r.panel) || r.scoreSource === 'human') continue;
     if (r.aiScoring && r.aiScoring.status === 'done' && (r.aiScoring.version || 0) >= aiGrader.GRADER_VERSION) continue;
     r.aiScoring = {
       ...(r.aiScoring || {}),
@@ -2309,6 +2335,56 @@ app.get('/api/audio/status', authMiddleware, async (req, res) => {
   }
 });
 
+// 液晶板块深度专项 · 闯关状态（3 场，通过线 90，AI 评分完成即解锁下一场）
+app.get('/api/lcd/status', authMiddleware, async (req, res) => {
+  try {
+    const studentName = req.currentUser ? req.currentUser.name : '';
+    if (!studentName) return res.status(401).json({ error: '未登录' });
+    const records = await readRecordsCached();
+    const mine = records.filter(r => r.studentName === studentName && LCD_EXAM_SEQUENCE.includes(r.examId));
+
+    const exams = [];
+    let prevQualified = true;
+    for (const cfg of EXAM_CONFIGS.lcd) {
+      const rs = mine.filter(r => r.examId === cfg.id);
+      const best = bestRecordOf(rs);
+      const qualified = rs.some(r => lcdRecordQualified(r));
+      const aiRunning = rs.some(r => r.aiScoring && (r.aiScoring.status === 'pending' || r.aiScoring.status === 'running') && !r.mentorScored);
+      const aiDone = rs.some(r => r.aiScoring && r.aiScoring.status === 'done');
+      const pending = !qualified && (aiRunning || (!aiDone && rs.some(r => r.mentorPending)));
+      const unlocked = prevQualified;
+      let status = 'unstarted';
+      if (qualified) status = 'passed';
+      else if (!unlocked) status = 'locked';
+      else if (pending) status = 'pending';
+      else if (rs.length > 0) status = 'failed';
+      exams.push({
+        id: cfg.id,
+        title: cfg.title,
+        stage: cfg.stage,
+        duration: cfg.duration,
+        passScore: cfg.passScore,
+        totalQuestions: cfg.totalQuestions,
+        unlocked,
+        qualified,
+        pending,
+        status,
+        attempts: rs.length,
+        bestScore: best ? ((best.finalScore !== undefined && best.finalScore !== null) ? best.finalScore : (best.autoScore || 0)) : null,
+        lastRecordId: best ? best.id : null
+      });
+      prevQualified = qualified;
+    }
+
+    const allPassed = exams.every(e => e.qualified);
+    const passedCount = exams.filter(e => e.qualified).length;
+    res.json({ success: true, studentName, passScore: 90, exams, allPassed, passedCount, total: exams.length });
+  } catch (e) {
+    console.error('[lcd/status] error:', e.message);
+    res.status(500).json({ error: '获取闯关状态失败：' + e.message });
+  }
+});
+
 app.get('/api/scene/overview', mentorAuth, async (req, res) => {
   try {
     const cfg = (await getModuleConfig());
@@ -2551,7 +2627,7 @@ app.get('/api/mentor/questions', mentorAuth, async (req, res) => {
 const EXPORT_PANEL_LABELS = {
   newbie: '新人专项', training: '新人培训专项（祥雨/伟桀）', tech: '技术进阶',
   sales: '销售进阶', client: '客户端考核', new_product: '新品考核', scene: '场景化赋能专项',
-  audio: '音频场景专项'
+  audio: '音频场景专项', lcd: '液晶板块深度专项考核'
 };
 async function exportPanelLabel(panelId) {
   if (EXPORT_PANEL_LABELS[panelId]) return EXPORT_PANEL_LABELS[panelId];
