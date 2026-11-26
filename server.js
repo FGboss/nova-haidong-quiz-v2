@@ -115,7 +115,7 @@ process.on('SIGINT', () => flushRecordsOnExit('SIGINT'));
 // 记录摘要：题目快照单条 5~12KB，列表/统计场景不需要，避免一次返回十几 MB
 function recordSummary(r) {
   const qs = Array.isArray(r.questions) ? r.questions : [];
-  const manualCount = qs.filter(isManualScoredQuestion).length;
+  const manualCount = qs.filter(q => isMentorScorableQuestion(q, r.panel)).length;
   const ai = r.aiScoring || null;
   return {
     id: r.id, studentName: r.studentName, examId: r.examId, examTitle: r.examTitle,
@@ -878,7 +878,7 @@ function sceneRecordQualified(r) {
   if (!r || !r.passed) return false;
   if (r.mentorScored) return true;
   const qs = Array.isArray(r.questions) ? r.questions : [];
-  return !qs.some(isManualScoredQuestion);
+  return !qs.some(q => isManualScoredQuestion(q));
 }
 
 // 液晶板块专项单场「合格」：达到 90 分，且 AI 评分已完成（导师复核不是解锁前置条件，AI 分直接生效）
@@ -888,7 +888,7 @@ function lcdRecordQualified(r) {
   const ai = r.aiScoring;
   if (ai && ai.status === 'done') return true;
   const qs = Array.isArray(r.questions) ? r.questions : [];
-  return !qs.some(isManualScoredQuestion);
+  return !qs.some(q => isManualScoredQuestion(q));
 }
 
 // 按板块选择合格判定：液晶以 AI 分为准，其余闯关模块仍要求导师评分完成
@@ -1084,6 +1084,14 @@ function isManualScoredQuestion(q) {
   if (!q) return false;
   if (q.manual) return true;
   return q.type === 'short' && !q.keywords;
+}
+
+// 是否进入导师「评分管理」：技术进阶/销售进阶的简答题虽有关键词自动分，
+// 但业务要求导师可二次复核改分，因此也要出现在评分列表中。
+const MENTOR_REVIEW_SHORT_PANELS = new Set(['tech', 'sales']);
+function isMentorScorableQuestion(q, panel) {
+  if (isManualScoredQuestion(q)) return true;
+  return !!(q && q.type === 'short' && panel && MENTOR_REVIEW_SHORT_PANELS.has(panel));
 }
 
 // ===== 面板中文名 =====
@@ -1820,11 +1828,11 @@ app.post('/api/records', authMiddleware, rateLimit(60000, 15, req => 'rc:' + (re
     recordSafe.questionScores = questionScores;
     recordSafe.typeScores = typeScores;
     recordSafe.mentorScored = false;
-    recordSafe.mentorPending = isGatedPanel(recordSafe.panel) || questions.some(isManualScoredQuestion);
+    recordSafe.mentorPending = isGatedPanel(recordSafe.panel) || questions.some(q => isMentorScorableQuestion(q, recordSafe.panel));
     recordSafe.studentRole = req.currentUser ? (req.currentUser.role || '') : (recordSafe.studentRole || '');
     recordSafe.scoreSource = 'auto';
     // 音频场景专项试点：含主观题时投递异步智能评分（不阻塞提交）
-    const hasManual = questions.some(isManualScoredQuestion);
+    const hasManual = questions.some(q => isManualScoredQuestion(q));
     if (hasManual && aiGrader.isEnabledForPanel(recordSafe.panel)) {
       recordSafe.aiScoring = {
         status: 'pending',
@@ -2045,7 +2053,7 @@ app.put('/api/mentor/records/:id/score', mentorAuth, async (req, res) => {
   const score = (target.finalScore !== undefined && target.finalScore !== null) ? target.finalScore : (target.autoScore || 0);
   target.passScore = line;
   target.passed = Number(score) >= line;
-  if (isGatedPanel(target.panel) || (target.questions || []).some(isManualScoredQuestion)) target.mentorPending = !target.mentorScored;
+  if (isGatedPanel(target.panel) || (target.questions || []).some(q => isMentorScorableQuestion(q, target.panel))) target.mentorPending = !target.mentorScored;
   markRecordsDirty();
   res.json({ success: true, record: target });
 });
@@ -2144,7 +2152,7 @@ app.delete('/api/mentor/records/:id/score', mentorAuth, async (req, res) => {
     target.passed = target.finalScore >= PASSING_SCORE;
   }
   target.mentorScored = false;
-  target.mentorPending = isGatedPanel(target.panel) || (target.questions || []).some(isManualScoredQuestion);
+  target.mentorPending = isGatedPanel(target.panel) || (target.questions || []).some(q => isMentorScorableQuestion(q, target.panel));
   target.mentorScoreDetails = null;
   markRecordsDirty();
   res.json({ success: true, record: target });
@@ -2436,7 +2444,7 @@ app.get('/api/scene/overview', mentorAuth, async (req, res) => {
       // 单场合格：达到通过线 + 主观题已完成导师评分
       if (sceneRecordQualified(r)) holder.qualified[r.examId] = true;
       // 已交卷但主观题尚未评分 → 标记待评，导师端可直观看到
-      if (!r.mentorScored && Array.isArray(r.questions) && r.questions.some(isManualScoredQuestion)) holder.pending[r.examId] = true;
+      if (!r.mentorScored && Array.isArray(r.questions) && r.questions.some(q => isMentorScorableQuestion(q, r.panel))) holder.pending[r.examId] = true;
       if (!holder.exams[r.examId] || score > holder.exams[r.examId].score) {
         holder.exams[r.examId] = { score, passed: !!r.passed, count: (holder.exams[r.examId] ? holder.exams[r.examId].count : 0) + 1, id: r.id };
       } else if (holder.exams[r.examId]) {
@@ -3102,7 +3110,7 @@ app.get('/api/mentor/weak-areas', mentorAuth, async (req, res) => {
     const answers = r.answers || {};
     const qScores = r.questionScores || {};
     // 未完成导师评分的主观题不计入「错题/薄弱点」，避免把待评分误判为答错
-    const pendingManual = !r.mentorScored && questions.some(isManualScoredQuestion);
+    const pendingManual = !r.mentorScored && questions.some(q => isManualScoredQuestion(q));
     for (const q of questions) {
       if (pendingManual && isManualScoredQuestion(q)) continue;
       se.totalQuestions++;
@@ -3149,7 +3157,7 @@ app.get('/api/mentor/weak-areas/:studentName', mentorAuth, async (req, res) => {
     const answers = r.answers || {};
     const qScores = r.questionScores || {};
     // 未完成导师评分的主观题不计入错题，避免待评分记录被统计为薄弱点
-    const pendingManual = !r.mentorScored && questions.some(isManualScoredQuestion);
+    const pendingManual = !r.mentorScored && questions.some(q => isManualScoredQuestion(q));
     for (const q of questions) {
       if (pendingManual && isManualScoredQuestion(q)) continue;
       const qs = qScores[q.id] || {};

@@ -1364,7 +1364,8 @@ function showRecordDetailModal(record){
           const gotScore = qs.score !== undefined ? qs.score : 0;
           const maxScore = qs.maxScore || q.points || 5;
           const isCorrect = gotScore >= maxScore;
-          const isManual = isManualScoredQuestion(q);
+          const isManual = isMentorScorableQuestion(q, record.panel);
+          const isKeywordAuto = !isManualScoredQuestion(q) && isManual;
           const ai = isManual ? aiOf(q.id) : null;
           let scoreLine;
           if (isManual){
@@ -1372,6 +1373,8 @@ function showRecordDetailModal(record){
               scoreLine = `<span class="${isCorrect ? 'answer-correct' : 'answer-wrong'}">导师复核得分：${gotScore}/${maxScore}</span>`;
             } else if (ai){
               scoreLine = `<span style="color:#1d4ed8;font-weight:600">🤖 AI 已评分 ${ai.score}/${maxScore}，待导师复核</span>`;
+            } else if (isKeywordAuto){
+              scoreLine = `<span style="color:#1d4ed8;font-weight:600">自动评分 ${gotScore}/${maxScore}，待导师复核</span>`;
             } else {
               scoreLine = `<span style="color:var(--warning);font-weight:600">⏳ 主观题待评分（满分 ${maxScore} 分）</span>`;
             }
@@ -1746,12 +1749,18 @@ function isManualScoredQuestion(q){
   if (q.manual) return true;
   return q.type === 'short' && !q.keywords;
 }
+// 技术进阶/销售进阶的简答题有关键词自动分，但仍需进入导师评分管理做二次复核改分
+const MENTOR_REVIEW_SHORT_PANELS = ['tech', 'sales'];
+function isMentorScorableQuestion(q, panel){
+  if (isManualScoredQuestion(q)) return true;
+  return !!(q && q.type === 'short' && panel && MENTOR_REVIEW_SHORT_PANELS.includes(panel));
+}
 function needsMentorScoring(r){
   if (!r) return false;
   // 列表接口只返回摘要（不含题目快照），以服务端算好的 manualCount 为准
   if (typeof r.needsScoring === 'boolean') return r.needsScoring;
   if (typeof r.manualCount === 'number') return r.manualCount > 0;
-  return Array.isArray(r.questions) && r.questions.some(isManualScoredQuestion);
+  return Array.isArray(r.questions) && r.questions.some(q => isMentorScorableQuestion(q, r.panel));
 }
 
 function renderMentorScoring(){
@@ -2354,7 +2363,7 @@ async function openScoringDetail(recordId){
   // 缓存完整记录：保存评分时需要题目快照（列表摘要里没有）
   state._recordDetails = state._recordDetails || {};
   state._recordDetails[recordId] = record;
-  const questions = (record.questions||[]).filter(isManualScoredQuestion);
+  const questions = (record.questions||[]).filter(q => isMentorScorableQuestion(q, record.panel));
   if (questions.length === 0){ showToast('该卷无需导师评分','info'); return; }
   const answers = record.answers || {};
   const mentorDetails = record.mentorScoreDetails || {};
@@ -2370,13 +2379,15 @@ async function openScoringDetail(recordId){
     ? questions.reduce((s,q) => s + (Number(mentorDetails[q.id]?.mentorScore)||0), 0)
     : (aiScoring && aiScoring.status === 'done' && typeof record.aiScore === 'number'
       ? Number(record.aiScore)
-      : questions.reduce((s,q) => s + (Number(mentorDetails[q.id]?.mentorScore)||0), 0));
+      : ((typeScores.short && typeof typeScores.short.score === 'number')
+        ? Number(typeScores.short.score)
+        : questions.reduce((s,q) => s + (Number(mentorDetails[q.id]?.mentorScore)||0), 0)));
   const passLine = (typeof record.passScore === 'number' && record.passScore > 0) ? record.passScore : (isGatedPanel(record.panel) ? 80 : PASSING_SCORE);
   const needShort = Math.max(0, passLine - objectiveScore);
   // 客观题得分明细：评分弹窗只展示主观题，这里补一份可展开的客观题逐题得分，
   // 避免导师误以为「选择题的自动评分没了」。
   const qScoreMap = record.questionScores || {};
-  const objectiveQs = (record.questions || []).filter(q => q && !isManualScoredQuestion(q));
+  const objectiveQs = (record.questions || []).filter(q => q && !isMentorScorableQuestion(q, record.panel));
   const objectiveDetail = objectiveQs.length ? `<details style="margin-bottom:12px;padding:8px 12px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0">
     <summary style="cursor:pointer;font-size:13px;font-weight:700;color:#334155">📋 客观题得分明细：${objectiveScore} 分（共 ${objectiveQs.length} 题，点击展开）</summary>
     <div style="margin-top:8px;max-height:220px;overflow:auto">
@@ -2443,7 +2454,9 @@ async function openScoringDetail(recordId){
           const userAns = answers[q.id] || '(未作答)';
           const prev = mentorDetails[q.id] || {};
           const aiDetail = aiQ(q.id);
-          const prevScore = prev.mentorScore !== undefined ? prev.mentorScore : (aiDetail ? aiDetail.score : 0);
+          const autoShort = (record.questionScores && record.questionScores[q.id] && typeof record.questionScores[q.id].score === 'number')
+            ? record.questionScores[q.id].score : 0;
+          const prevScore = prev.mentorScore !== undefined ? prev.mentorScore : (aiDetail ? aiDetail.score : autoShort);
           return `<div class="scoring-card">
             <div class="scoring-question"><strong>${escapeHtml(q.question)}</strong>（满分${q.points||10}分）</div>
             <div class="scoring-answer">${escapeHtml(userAns)}</div>
@@ -2465,7 +2478,7 @@ async function openScoringDetail(recordId){
               ${(aiDetail.items || []).some(it => it.score < it.max) ? `<div style="font-size:12px;color:#b91c1c;margin-top:6px">扣分依据：${(aiDetail.items || []).filter(it => it.score < it.max).map(it => `${it.point.slice(0, 40)}（-${Math.round((it.max - it.score) * 10) / 10}分：${it.reason || '未覆盖'}）`).map(x => escapeHtml(x)).join('；')}</div>` : '<div style="font-size:12px;color:#166534;margin-top:6px">扣分依据：无，评分项均已覆盖。</div>'}
               ${(aiDetail.references || []).length ? `<div style="font-size:11px;color:#64748b;margin-top:6px">参考依据：${aiDetail.references.map(r => escapeHtml(r.title)).join('、')}</div>` : ''}
             </div>` : ''}
-            ${q.answer && q.type==='short' ? `<div style="font-size:12px;color:var(--success);background:var(--success-light);padding:6px 8px;border-radius:6px;margin-bottom:8px"><strong>参考答案：</strong>${escapeHtml(q.answer)}</div>` : ''}
+            ${(q.answer || q.explain) && q.type==='short' ? `<div style="font-size:12px;color:var(--success);background:var(--success-light);padding:6px 8px;border-radius:6px;margin-bottom:8px"><strong>参考答案：</strong>${escapeHtml(q.answer || q.explain)}</div>` : ''}
             ${q.examineRule ? `<div style="font-size:12px;color:#92400e;background:#fef3c7;border:1px solid #fde68a;padding:6px 8px;border-radius:6px;margin-bottom:8px"><strong>评分细则：</strong>${escapeHtml(q.examineRule)}</div>` : ''}
             <div class="scoring-controls">
               <span>导师评分：</span>
@@ -2502,7 +2515,7 @@ async function saveMentorScore(recordId){
       state._recordDetails[recordId] = record;
     } catch(e){ showToast('加载失败，请重试','error'); return; }
   }
-  const questions = (record.questions||[]).filter(isManualScoredQuestion);
+  const questions = (record.questions||[]).filter(q => isMentorScorableQuestion(q, record.panel));
   let mentorScoreDetails = {};
   let shortScore = 0, shortMax = 0;
   const typeScores = record.typeScores || {};
