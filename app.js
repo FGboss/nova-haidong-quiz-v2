@@ -102,6 +102,23 @@ function getDeviceId(){
     return d;
   } catch(e){ return 'unknown-device'; }
 }
+// ===== 页面切换控制：快速点击时立即切页，并取消上一页未完成的请求 =====
+// 目标：避免连续点击不同板块时，多个请求排队返回、旧响应把新页面覆盖回去。
+let _navSeq = 0;
+let _navAbort = null;
+let _panelLoading = false;
+function beginNavigation(){
+  _navSeq++;
+  if (_navAbort){ try { _navAbort.abort(); } catch(e){} }
+  _navAbort = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  return { seq: _navSeq, signal: _navAbort ? _navAbort.signal : undefined };
+}
+function cancelNavigation(){
+  _navSeq++;
+  if (_navAbort){ try { _navAbort.abort(); } catch(e){} _navAbort = null; }
+}
+function navStale(nav){ return !nav || nav.seq !== _navSeq; }
+
 function api(path, opts={}){
   const url = path.startsWith('http') ? path : API_BASE + path;
   const headers = opts.headers || { 'Content-Type':'application/json' };
@@ -110,6 +127,11 @@ function api(path, opts={}){
   // 请求超时兜底：20秒无响应则中断（防止冷启动/网络卡死时按钮永久无反应）
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeout || 20000);
+  // 支持外部取消：页面切走后，旧请求立即中断，不再占用连接和后续渲染
+  if (opts.signal){
+    if (opts.signal.aborted) controller.abort();
+    else opts.signal.addEventListener('abort', () => controller.abort(), { once:true });
+  }
   return fetch(url, { ...opts, headers, signal: controller.signal })
     .finally(() => clearTimeout(timer))
     .then(async r => {
@@ -471,6 +493,8 @@ async function submitChangePass(overlay){
 }
 
 function logout(){
+  cancelNavigation();
+  _panelLoading = false;
   clearInterval(state.quizTimer);
   state.authToken = null;
   state.currentUser = null;
@@ -491,21 +515,12 @@ function handleSessionExpired(){
 }
 
 // ===== 首页 =====
-async function renderHome(app){
+function renderHome(app){
   const user = state.currentUser;
   const isAdmin = user.role === 'admin';
   const isMentor = user.role === 'mentor' || isAdmin;
 
-  // Load modules from API
-  try {
-    const modRes = await api('/api/admin/modules');
-    if (modRes.success) {
-      state.modules = { fixedModules: modRes.fixedModules || {}, customModules: modRes.customModules || {} };
-      state.allProducts = modRes.products || [];
-    }
-  } catch(e) { console.error('load modules:', e); }
-
-  // Build panel list
+  // 先用本地缓存立即渲染首页，模块配置转到后台刷新，避免每次回首页都等一个接口
   const fixedPanels = ['newbie', 'training', 'tech', 'sales', 'client', 'scene', 'audio', 'lcd'];
   const dynamicPanels = [];
   for (const [id, mod] of Object.entries(state.modules.fixedModules || {})) {
@@ -545,6 +560,25 @@ async function renderHome(app){
         ${dynamicPanels.map(m => renderDynamicPanelCard(m)).join('')}
       </div>
     </div>`;
+  refreshHomeModules();
+}
+
+// 首页模块配置后台刷新：只在当前这次导航内执行一次，切走后不再回写页面
+let _homeModulesSeq = -1;
+async function refreshHomeModules(){
+  const seq = _navSeq;
+  if (_homeModulesSeq === seq) return;
+  _homeModulesSeq = seq;
+  const signal = _navAbort ? _navAbort.signal : undefined;
+  try {
+    const modRes = await api('/api/admin/modules', { signal });
+    if (seq !== _navSeq || state.page !== 'home' || !state.authToken) return;
+    if (modRes.success) {
+      state.modules = { fixedModules: modRes.fixedModules || {}, customModules: modRes.customModules || {} };
+      state.allProducts = modRes.products || [];
+      render();
+    }
+  } catch(e) { if (!(e && e.name === 'AbortError')) console.error('load modules:', e); }
 }
 
 function renderPanelCard(panel){
@@ -605,52 +639,94 @@ function renderDynamicPanelCard(mod){
 
 // ===== 进入板块 =====
 async function enterPanel(panel, panelName, panelIcon){
+  // 立即切页：先渲染占位，再并行拉数据；旧页未完成的请求直接取消
+  const nav = beginNavigation();
   state.panel = panel;
   state.panelInfo = panelName ? { name: panelName, icon: panelIcon } : null;
   state.page = 'panel';
-  const res = await api(`/api/exams?panel=${panel}`);
-  if (res.success){
-    state.exams = res.exams;
-    if (panel === 'audio'){
-      const st = await api('/api/audio/status');
-      if (st && st.success) state.audioStatus = st;
+  state.exams = [];
+  _panelLoading = true;
+  render();
+  try {
+    const tasks = [
+      api(`/api/exams?panel=${panel}`, { signal: nav.signal }),
+      api(`/api/attempts/${encodeURIComponent(state.currentUser.name)}`, { signal: nav.signal })
+    ];
+    if (panel === 'audio') tasks.push(api('/api/audio/status', { signal: nav.signal }));
+    else if (panel === 'lcd') tasks.push(api('/api/lcd/status', { signal: nav.signal }));
+    else tasks.push(Promise.resolve(null));
+    const [res, attRes, st] = await Promise.all(tasks);
+    if (navStale(nav)) return;
+    if (res && res.success){
+      state.exams = res.exams || [];
+      if (st && st.success){
+        if (panel === 'audio') state.audioStatus = st;
+        if (panel === 'lcd') state.lcdStatus = st;
+      }
+      if (attRes && attRes.success){
+        state.exams = state.exams.map(e => ({
+          ...e,
+          _attempts: (attRes.attempts[e.id] || 0),
+          _blocked: (attRes.attempts[e.id] || 0) >= MAX_ATTEMPTS
+        }));
+      }
     }
-    if (panel === 'lcd'){
-      const st = await api('/api/lcd/status');
-      if (st && st.success) state.lcdStatus = st;
+  } catch(e){
+    if (navStale(nav) || (e && e.name === 'AbortError')) return;
+    showToast('加载失败，请重试','error');
+  } finally {
+    if (!navStale(nav)){
+      _panelLoading = false;
+      render();
     }
-    const attRes = await api(`/api/attempts/${encodeURIComponent(state.currentUser.name)}`);
-    if (attRes.success){
-      state.exams = state.exams.map(e => ({
-        ...e,
-        _attempts: (attRes.attempts[e.id] || 0),
-        _blocked: (attRes.attempts[e.id] || 0) >= MAX_ATTEMPTS
-      }));
-    }
-    render();
   }
 }
 
 async function enterNewProduct(productId){
+  const nav = beginNavigation();
   state.panel = 'new_product';
   state.page = 'panel';
-  const res = await api('/api/exams?panel=new_product');
-  if (res.success){
-    state.exams = res.exams.filter(e => e.id === productId);
-    const attRes = await api(`/api/attempts/${encodeURIComponent(state.currentUser.name)}`);
-    if (attRes.success){
-      state.exams = state.exams.map(e => ({
-        ...e,
-        _attempts: (attRes.attempts[e.id] || 0),
-        _blocked: (attRes.attempts[e.id] || 0) >= MAX_ATTEMPTS
-      }));
+  state.exams = [];
+  _panelLoading = true;
+  render();
+  try {
+    const [res, attRes] = await Promise.all([
+      api('/api/exams?panel=new_product', { signal: nav.signal }),
+      api(`/api/attempts/${encodeURIComponent(state.currentUser.name)}`, { signal: nav.signal })
+    ]);
+    if (navStale(nav)) return;
+    if (res && res.success){
+      state.exams = res.exams.filter(e => e.id === productId);
+      if (attRes && attRes.success){
+        state.exams = state.exams.map(e => ({
+          ...e,
+          _attempts: (attRes.attempts[e.id] || 0),
+          _blocked: (attRes.attempts[e.id] || 0) >= MAX_ATTEMPTS
+        }));
+      }
     }
-    render();
+  } catch(e){
+    if (navStale(nav) || (e && e.name === 'AbortError')) return;
+    showToast('加载失败，请重试','error');
+  } finally {
+    if (!navStale(nav)){
+      _panelLoading = false;
+      render();
+    }
   }
 }
 
 // ===== 板块考试列表 =====
 function renderPanel(app){
+  // 先切页、后加载：请求未返回时展示轻量占位，避免停留在上一个页面像“卡住”
+  if (_panelLoading){
+    app.innerHTML = `<div class="container fade-in"><div class="card" style="text-align:center;padding:48px 20px">
+      <div style="font-size:30px;margin-bottom:10px">⏳</div>
+      <div style="font-size:14px;font-weight:600">正在加载考核内容…</div>
+      <div style="font-size:12px;color:var(--text-sec);margin-top:6px">页面已切换，数据加载中</div>
+    </div></div>`;
+    return;
+  }
   const panel = state.panel;
   const exams = state.exams || [];
   const user = state.currentUser;
@@ -1154,12 +1230,13 @@ function retryExam(){
 }
 
 function backToPanel(){
-  state.page = 'panel';
-  render();
   enterPanel(state.panel);
 }
 
 function goHome(){
+  // 取消上一页可能还在路上的请求，避免返回首页后又被旧响应切回板块页
+  cancelNavigation();
+  _panelLoading = false;
   clearInterval(state.quizTimer);
   state.page = 'home';
   state.panel = null;
@@ -1401,30 +1478,42 @@ function showRecordDetailModal(record){
 
 // ===== 导师/管理面板 =====
 async function goMentor(){
+  const nav = beginNavigation();
   state.page = 'mentor';
   state.mentorTab = 'overview';
-  await syncAllRecords();
-  await loadMentorAssignments();
-  render();
+  render(); // 先切页
+  try {
+    await Promise.all([syncAllRecords(nav.signal), loadMentorAssignments(nav.signal)]);
+  } finally {
+    if (!navStale(nav)) render();
+  }
 }
 
 async function goAdmin(){
+  const nav = beginNavigation();
   state.page = 'admin';
   state.adminTab = 'users';
-  await loadAdminUsers();
-  render();
+  render(); // 先切页
+  try {
+    await loadAdminUsers(nav.signal);
+  } finally {
+    if (!navStale(nav)) render();
+  }
 }
 
-async function syncAllRecords(){
+async function syncAllRecords(signal){
   if (!state.authToken) return;
   try {
-    const res = await api('/api/mentor/records');
+    const [res, studentsRes, examsRes] = await Promise.all([
+      api('/api/mentor/records', { signal }),
+      api('/api/mentor/students', { signal }),
+      api('/api/exams', { signal })
+    ]);
+    if (signal && signal.aborted) return;
     if (res.success) state.mentorRecords = res.records;
-    const studentsRes = await api('/api/mentor/students');
     if (studentsRes.success) state.mentorStudents = studentsRes.students;
-    const examsRes = await api('/api/exams');
     if (examsRes.success) state.mentorExams = examsRes.exams;
-  } catch(e){ console.error('sync error:', e); }
+  } catch(e){ if (!(e && e.name === 'AbortError')) console.error('sync error:', e); }
 }
 
 function renderMentor(app){
@@ -1475,14 +1564,14 @@ async function refreshMentorData(){
 }
 
 // ===== 学员管理（导师自主分配学员） =====
-async function loadMentorAssignments(){
+async function loadMentorAssignments(signal){
   try {
-    const res = await api('/api/mentor/assignments');
+    const res = await api('/api/mentor/assignments', { signal });
     if (res.success){
       state.mentorAllStudents = res.students;
       state.mentorAssigned = res.assigned;
     }
-  } catch(e){ console.error('load mentor assignments error:', e); }
+  } catch(e){ if (!(e && e.name === 'AbortError')) console.error('load mentor assignments error:', e); }
 }
 
 function renderMentorStudents(){
@@ -2969,13 +3058,16 @@ async function deleteNewProduct(productId){
 }
 
 // ===== 管理员面板（用户管理） =====
-async function loadAdminUsers(){
+async function loadAdminUsers(signal){
   try {
-    const res = await api('/api/admin/users');
+    const [res, assignRes] = await Promise.all([
+      api('/api/admin/users', { signal }),
+      api('/api/admin/assignments', { signal })
+    ]);
+    if (signal && signal.aborted) return;
     if (res.success) state.adminUsers = res.users;
-    const assignRes = await api('/api/admin/assignments');
     if (assignRes.success) state.adminAssignments = assignRes.assignments;
-  } catch(e){ console.error('load admin users error:', e); }
+  } catch(e){ if (!(e && e.name === 'AbortError')) console.error('load admin users error:', e); }
 }
 
 function renderAdmin(app){
@@ -3686,10 +3778,15 @@ function sceneOverlayBar(title, hint){
 
 // 场景化：从专项页直接进入「评分管理」，用于给考试主观题二次评分
 async function openSceneScoring(){
+  const nav = beginNavigation();
   state.page = 'mentor';
   state.mentorTab = 'scoring';
-  await syncAllRecords();
   render();
+  try {
+    await syncAllRecords(nav.signal);
+  } finally {
+    if (!navStale(nav)) render();
+  }
 }
 
 // ===== 音频场景专项面板（10 场闯关） =====
