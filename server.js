@@ -845,11 +845,11 @@ const EXAM_CONFIGS = {
     { id: 'audioT10', title: '第10场 · 综合方案设计与项目实战', panel: 'audio', stage: 10, duration: 90, questionFile: 'audio/audioT10.js', fixed: true, examIdFilter: 'audioT10', passScore: 80, totalQuestions: 38, distribution: { single: 15, multiple: 5, fill: 5, judge: 10, short: 3 } },
   ],
   // 液晶板块深度专项 · 3 场闯关式固定卷（依据《液晶板块深度培训》1-3 讲）
-  // 每卷 25 题、满分 100、通过线 90；简答题 1 道 20 分，沿用 AI 智能评分，导师可二次复核。
+  // 每卷 24 题、满分 100、通过线 90；简答题 1 道 20 分，沿用 AI 智能评分，导师可二次复核。
   lcd: [
-    { id: 'lcdT1', title: '第1讲 · 行业与客户', panel: 'lcd', stage: 1, duration: 45, questionFile: 'lcd/lcdT1.js', fixed: true, examIdFilter: 'lcdT1', passScore: 90, totalQuestions: 25, distribution: { single: 10, multiple: 4, fill: 5, judge: 5, short: 1 } },
-    { id: 'lcdT2', title: '第2讲 · 液晶原理与主板', panel: 'lcd', stage: 2, duration: 50, questionFile: 'lcd/lcdT2.js', fixed: true, examIdFilter: 'lcdT2', passScore: 90, totalQuestions: 25, distribution: { single: 10, multiple: 4, fill: 5, judge: 5, short: 1 } },
-    { id: 'lcdT3', title: '第3讲 · 方案与售后', panel: 'lcd', stage: 3, duration: 50, questionFile: 'lcd/lcdT3.js', fixed: true, examIdFilter: 'lcdT3', passScore: 90, totalQuestions: 25, distribution: { single: 10, multiple: 4, fill: 5, judge: 5, short: 1 } }
+    { id: 'lcdT1', title: '第1讲 · 行业与客户', panel: 'lcd', stage: 1, duration: 45, questionFile: 'lcd/lcdT1.js', fixed: true, examIdFilter: 'lcdT1', passScore: 90, totalQuestions: 24, distribution: { single: 11, multiple: 4, judge: 8, short: 1 } },
+    { id: 'lcdT2', title: '第2讲 · 液晶原理与主板', panel: 'lcd', stage: 2, duration: 50, questionFile: 'lcd/lcdT2.js', fixed: true, examIdFilter: 'lcdT2', passScore: 90, totalQuestions: 24, distribution: { single: 11, multiple: 4, judge: 8, short: 1 } },
+    { id: 'lcdT3', title: '第3讲 · 方案与售后', panel: 'lcd', stage: 3, duration: 50, questionFile: 'lcd/lcdT3.js', fixed: true, examIdFilter: 'lcdT3', passScore: 90, totalQuestions: 24, distribution: { single: 11, multiple: 4, judge: 8, short: 1 } }
   ]
 };
 

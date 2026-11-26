@@ -572,7 +572,7 @@ function renderPanelCard(panel){
       </div>` : panel === 'lcd' ? `
       <div class="panel-meta">
         <span class="badge badge-lcd">3讲闯关卷</span>
-        <span class="badge badge-lcd">25题/场</span>
+        <span class="badge badge-lcd">24题/场</span>
         <span class="badge badge-lcd">通过线90</span>
       </div>` : `
       <div class="panel-meta">
@@ -3811,7 +3811,7 @@ async function renderLcdPanel(app){
       <div style="background:#ecfeff;border:1px solid #a5f3fc;border-radius:10px;padding:12px 16px;margin-bottom:14px">
         <div style="font-weight:700;color:#0e7490;margin-bottom:4px">📺 液晶板块深度培训 · 1-3 讲专项闯关</div>
         <div style="font-size:13px;color:#155e75;line-height:1.7">
-          共 3 场，分别对应第 1-3 讲；每场 25 题、满分 <b>100 分</b>、通过线 <b>90 分</b>。上一场达到 90 分并完成 AI 评分后，自动解锁下一场。<br>
+          共 3 场，分别对应第 1-3 讲；每场 24 题、满分 <b>100 分</b>、通过线 <b>90 分</b>。上一场达到 90 分并完成 AI 评分后，自动解锁下一场。<br>
           每场仅 1 道简答题（20 分），由 AI 依据课程资料与评分细则自动评分并给出评分/扣分依据，导师可二次审核调整。
         </div>
       </div>
