@@ -107,13 +107,27 @@ function getDeviceId(){
 let _navSeq = 0;
 let _navAbort = null;
 let _panelLoading = false;
+
+// 弹窗统一挂载：同一时间只保留一个弹窗，连续点击时新弹窗自动替换旧弹窗，
+// 避免遮罩层层堆叠挡住页面。只影响 DOM，不触碰任何保存/提交请求。
+function closeAllModals(){
+  document.querySelectorAll('.modal-overlay, [data-app-modal="1"]').forEach(el => el.remove());
+}
+function mountModal(el){
+  closeAllModals();
+  document.body.appendChild(el);
+  return el;
+}
+
 function beginNavigation(){
+  closeAllModals();
   _navSeq++;
   if (_navAbort){ try { _navAbort.abort(); } catch(e){} }
   _navAbort = (typeof AbortController !== 'undefined') ? new AbortController() : null;
   return { seq: _navSeq, signal: _navAbort ? _navAbort.signal : undefined };
 }
 function cancelNavigation(){
+  closeAllModals();
   _navSeq++;
   if (_navAbort){ try { _navAbort.abort(); } catch(e){} _navAbort = null; }
 }
@@ -149,6 +163,8 @@ function showToast(msg, type='info'){
   const t = document.createElement('div');
   t.className = `toast toast-${type}`;
   t.textContent = msg;
+  // 连续操作时只保留最新提示，避免提示条堆叠遮挡页面
+  document.querySelectorAll('.toast').forEach(el => el.remove());
   document.body.appendChild(t);
   setTimeout(() => { t.remove(); }, 2500);
 }
@@ -205,7 +221,7 @@ function showQRModal(title, url, subtitle){
         </div>
       </div>
     </div>`;
-  document.body.appendChild(overlay);
+  mountModal(overlay);
 
   // 绑定事件
   overlay.querySelector('.qr-close-btn').addEventListener('click', () => overlay.remove());
@@ -438,6 +454,7 @@ function renderChangePassModalHtml(){
   const user = state.currentUser;
   const overlay = document.createElement('div');
   overlay.id = 'changePassOverlay';
+  overlay.setAttribute('data-app-modal', '1');
   overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:center;justify-content:center;';
   overlay.innerHTML =
     '<div style="background:#fff;border-radius:12px;width:360px;max-width:92vw;padding:22px 24px;box-shadow:0 10px 40px rgba(0,0,0,.25);font-family:inherit;">' +
@@ -460,7 +477,7 @@ function renderChangePassModalHtml(){
     if(act === 'cancel'){ overlay.remove(); }
     if(act === 'ok'){ submitChangePass(overlay); }
   });
-  document.body.appendChild(overlay);
+  mountModal(overlay);
 }
 
 async function submitChangePass(overlay){
@@ -844,8 +861,13 @@ function renderExamList(exams){
 }
 
 // ===== 开始考试 =====
+let _startingExam = false;
 async function startExam(examId){
   if (!state.currentUser) return;
+  // 防连击：同一时间只允许一次开考请求，避免生成多份会话/重复尝试
+  if (_startingExam || state.page === 'quiz') return;
+  _startingExam = true;
+  try {
   let res;
   try {
     res = await api('/api/start-exam', {
@@ -880,6 +902,9 @@ async function startExam(examId){
   state._submitPayload = null; // 新一场考试，重置提交幂等载荷
   render();
   startTimer();
+  } finally {
+    _startingExam = false;
+  }
 }
 
 // ===== 答题引擎 =====
@@ -1334,7 +1359,7 @@ function renderLeaderboardModal(){
         <button class="btn btn-outline" onclick="this.closest('.modal-overlay').remove()">关闭</button>
       </div>
     </div>`;
-  document.body.appendChild(overlay);
+  mountModal(overlay);
 }
 
 function switchLbPanel(panelId){
@@ -1384,7 +1409,7 @@ async function viewMyRecords(){
           <button class="btn btn-outline" onclick="this.closest('.modal-overlay').remove()">关闭</button>
         </div>
       </div>`;
-    document.body.appendChild(overlay);
+    mountModal(overlay);
   } catch(e){ showToast('加载失败','error'); }
 }
 
@@ -1473,7 +1498,7 @@ function showRecordDetailModal(record){
         <button class="btn btn-outline" onclick="this.closest('.modal-overlay').remove()">关闭</button>
       </div>
     </div>`;
-  document.body.appendChild(overlay);
+  mountModal(overlay);
 }
 
 // ===== 导师/管理面板 =====
@@ -2117,7 +2142,7 @@ function openExportQuestionBank(examId, title, examCount, bankCount){
         <button class="btn btn-primary" id="expQbankBtn" onclick="APP.doExportQuestionBank('${jsEscape(examId)}','${jsEscape(title)}')">下载 Word</button>
       </div>
     </div>`;
-  document.body.appendChild(overlay);
+  mountModal(overlay);
 
   // 选中态高亮：按分组独立刷新，互不干扰
   const refresh = () => {
@@ -2229,7 +2254,7 @@ async function openEditQuestion(panel, examId, questionId){
         <button class="btn btn-primary" onclick="APP.saveEditQuestion('${panel}','${examId}','${questionId}')">保存修改</button>
       </div>
     </div>`;
-  document.body.appendChild(overlay);
+  mountModal(overlay);
 }
 
 async function saveEditQuestion(panel, examId, questionId){
@@ -2309,7 +2334,7 @@ async function openAddQuestion(panel, examId, title){
         <button class="btn btn-primary" onclick="APP.saveAddQuestion('${panel}','${examId}')">添加题目</button>
       </div>
     </div>`;
-  document.body.appendChild(overlay);
+  mountModal(overlay);
 }
 
 async function saveAddQuestion(panel, examId){
@@ -2425,7 +2450,7 @@ async function viewStudentWeakDetail(studentName){
           <button class="btn btn-outline" onclick="this.closest('.modal-overlay').remove()">关闭</button>
         </div>
       </div>`;
-    document.body.appendChild(overlay);
+    mountModal(overlay);
   } catch(e){ showToast('加载失败','error'); }
 }
 
@@ -2588,10 +2613,15 @@ async function openScoringDetail(recordId){
         <button class="btn btn-primary" onclick="APP.saveMentorScore('${recordId}')">保存评分</button>
       </div>
     </div>`;
-  document.body.appendChild(overlay);
+  mountModal(overlay);
 }
 
+let _savingScores = new Set();
 async function saveMentorScore(recordId){
+  // 防连击：同一份记录只允许一次保存请求，避免重复写分/重复审计
+  if (_savingScores.has(recordId)) return;
+  _savingScores.add(recordId);
+  try {
   const record = (state._recordDetails && state._recordDetails[recordId]) || state.mentorRecords.find(r => r.id === recordId);
   if (!record) return;
   // 列表是摘要（不含题目快照），若没有完整记录则回源拉取，避免把分数写成 0
@@ -2660,6 +2690,9 @@ async function saveMentorScore(recordId){
       }
     } else { showToast('保存失败','error'); }
   } catch(e){ showToast('保存失败','error'); }
+  } finally {
+    _savingScores.delete(recordId);
+  }
 }
 
 async function resetMentorScore(recordId){
@@ -2823,7 +2856,7 @@ function openAddModule(){
         <button class="btn btn-primary" onclick="APP.createModule()">创建模块</button>
       </div>
     </div>`;
-  document.body.appendChild(overlay);
+  mountModal(overlay);
 }
 
 async function createModule(){
@@ -2885,7 +2918,7 @@ function openAssignBanks(moduleId, moduleName){
         <button class="btn btn-primary" onclick="APP.saveAssignBanks('${moduleId}')">保存分配</button>
       </div>
     </div>`;
-  document.body.appendChild(overlay);
+  mountModal(overlay);
 }
 
 async function saveAssignBanks(moduleId){
@@ -2960,7 +2993,7 @@ function openImportProduct(){
         <button class="btn btn-primary" id="npImportBtn" onclick="APP.importNewProduct()">导入题库</button>
       </div>
     </div>`;
-  document.body.appendChild(overlay);
+  mountModal(overlay);
 }
 
 function handleNpFile(input){
@@ -3175,7 +3208,7 @@ function viewUserPassword(username, password){
         <button class="btn btn-primary" onclick="APP.copyUserPassword()">📋 复制密码</button>
       </div>
     </div>`;
-  document.body.appendChild(overlay);
+  mountModal(overlay);
 }
 function copyUserPassword(){
   const el = $('#viewPwdValue');
@@ -3251,7 +3284,7 @@ function openCreateMentor(){
         <button class="btn btn-primary" onclick="APP.createMentor()">创建</button>
       </div>
     </div>`;
-  document.body.appendChild(overlay);
+  mountModal(overlay);
 }
 
 async function createMentor(){
@@ -3320,7 +3353,7 @@ function openUserEditModal(scope, username, name){
         <button class="btn btn-primary" onclick="APP.saveUserEdit('${scope}','${jsEscape(username)}')">保存</button>
       </div>
     </div>`;
-  document.body.appendChild(overlay);
+  mountModal(overlay);
 }
 
 async function saveUserEdit(scope, oldUsername){
@@ -3760,13 +3793,14 @@ function sceneModal(html, onAction){
   const overlay = document.createElement('div');
   overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:center;justify-content:center;overflow:auto;padding:20px;';
   overlay.innerHTML = '<div style="background:#fff;border-radius:12px;max-width:660px;width:100%;max-height:88vh;overflow:auto;padding:22px 24px;box-shadow:0 10px 40px rgba(0,0,0,.25);">' + html + '</div>';
+  overlay.setAttribute('data-app-modal', '1');
   overlay.addEventListener('click', (e) => {
     if(e.target === overlay){ overlay.remove(); return; }
     const act = e.target.getAttribute && e.target.getAttribute('data-act');
     if(act === 'close' || act === 'cancel'){ overlay.remove(); return; }
     if(act && onAction){ onAction(act, overlay, e); }
   });
-  document.body.appendChild(overlay);
+  mountModal(overlay);
   return overlay;
 }
 function sceneOverlayBar(title, hint){
