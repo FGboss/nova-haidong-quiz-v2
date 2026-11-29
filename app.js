@@ -897,6 +897,7 @@ async function startExam(examId){
   state.attemptNumber = res.attemptNumber;
   state.remainingAttempts = res.remainingAttempts;
   state.quizTimeLeft = res.timeLimit;
+  closeAllModals();
   state.page = 'quiz';
   state._submitting = false;
   state._submitPayload = null; // 新一场考试，重置提交幂等载荷
