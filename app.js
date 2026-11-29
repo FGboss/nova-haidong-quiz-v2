@@ -253,10 +253,13 @@ async function executeQrTarget(){
   if (window.history && window.history.replaceState) {
     window.history.replaceState({}, '', getBaseUrl());
   }
+  // 自定义模块不在内置映射里，扫码进入前先加载模块配置，拿到真实名称/图标
+  if (panel && !PANEL_LABELS[panel]) await ensureModulesLoaded();
+  const panelInfo = panel ? getModuleInfo(panel) : null;
   if (exam) {
     // 先进入板块，再开始考试
     state.panel = panel;
-    state.panelInfo = null;
+    state.panelInfo = panelInfo;
     state.page = 'panel';
     const res = await api(`/api/exams?panel=${panel}`);
     if (res.success) {
@@ -279,7 +282,7 @@ async function executeQrTarget(){
     // 如果找不到考试，进入板块页面
     render();
   } else if (panel) {
-    enterPanel(panel);
+    enterPanel(panel, panelInfo && panelInfo.name, panelInfo && panelInfo.icon);
   }
 }
 
@@ -748,7 +751,7 @@ function renderPanel(app){
   const exams = state.exams || [];
   const user = state.currentUser;
   const baseUrl = getBaseUrl();
-  const panelName = state.panelInfo ? state.panelInfo.name : (PANEL_LABELS[panel] || '考核');
+  const panelName = state.panelInfo ? state.panelInfo.name : getModuleName(panel);
   const panelQrUrl = `${baseUrl}?panel=${panel}`;
 
   // 音频场景专项：10 场闯关独立渲染
@@ -797,7 +800,7 @@ function renderPanel(app){
       <div class="header-inner">
         <div>
           <div class="nav-back" onclick="APP.goHome()">← 返回首页</div>
-          <h1 style="margin-top:4px">${state.panelInfo ? (state.panelInfo.icon + ' ' + state.panelInfo.name) : (PANEL_LABELS[panel] || '考核')}</h1>
+          <h1 style="margin-top:4px">${state.panelInfo ? (state.panelInfo.icon + ' ' + state.panelInfo.name) : getModuleName(panel)}</h1>
         </div>
         <div style="display:flex;align-items:center;gap:8px">
           <button class="qr-btn qr-btn-white" onclick="APP.showQRModal('${panelName}','${panelQrUrl}','扫码直接进入「${panelName}」考核板块')" title="扫码分享此模块">📱</button>
@@ -1290,6 +1293,23 @@ function getModuleName(panelId){
   const mod = (state.modules.fixedModules || {})[panelId] || (state.modules.customModules || {})[panelId];
   return mod ? mod.name : panelId;
 }
+function getModuleInfo(panelId){
+  const mod = (state.modules.fixedModules || {})[panelId] || (state.modules.customModules || {})[panelId];
+  return mod ? { name: mod.name, icon: mod.icon || '📋' } : null;
+}
+// 扫码/深链进入自定义模块时，首页还没加载过模块配置，需要先补一次，避免名称回退成「考核」
+async function ensureModulesLoaded(){
+  const hasFixed = Object.keys(state.modules.fixedModules || {}).length > 0;
+  const hasCustom = Object.keys(state.modules.customModules || {}).length > 0;
+  if (hasFixed || hasCustom) return;
+  try {
+    const res = await api('/api/admin/modules');
+    if (res && res.success){
+      state.modules = { fixedModules: res.fixedModules || {}, customModules: res.customModules || {} };
+      state.allProducts = res.products || [];
+    }
+  } catch(e) { /* 拉取失败时保留原有回退名称 */ }
+}
 
 // ===== 排行榜 =====
 let _lbState = { data: null, panel: 'all' };
@@ -1392,7 +1412,7 @@ async function viewMyRecords(){
             return `<div class="answer-detail" style="cursor:pointer" onclick="APP.viewRecordDetailById('${r.id}')">
               <div style="display:flex;justify-content:space-between;align-items:center">
                 <div>
-                  <span class="badge badge-${PANEL_COLORS[panel]||'newbie'}">${PANEL_LABELS[panel]||'新人'}</span>
+                  <span class="badge badge-${PANEL_COLORS[panel]||'newbie'}">${getModuleName(panel)}</span>
                   <strong style="margin-left:8px">${escapeHtml(r.examTitle || r.examId)}</strong>
                 </div>
                 <div>
@@ -1796,7 +1816,7 @@ function renderMentorRecords(){
         const panel = r.panel || 'newbie';
         return `<tr>
           <td>${escapeHtml(r.studentName)}</td>
-          <td><span class="badge badge-${PANEL_COLORS[panel]||'newbie'}">${PANEL_LABELS[panel]||'新人'}</span></td>
+          <td><span class="badge badge-${PANEL_COLORS[panel]||'newbie'}">${getModuleName(panel)}</span></td>
           <td>${escapeHtml(r.examTitle || r.examId)}</td>
           <td><strong>${score}</strong></td>
           <td>${(() => { const t = getScoreTag(score, passLineOf(r)); return `<span class="badge ${t.cls}">${t.label}</span>`; })()}</td>

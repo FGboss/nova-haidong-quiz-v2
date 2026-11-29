@@ -1959,7 +1959,6 @@ app.get('/api/mentor/records/export', mentorAuth, async (req, res) => {
     );
   }
   
-  const panelLabels = PANEL_LABELS;
   const rows = [['学员姓名', '板块', '考试ID', '考试标题', '自动评分', '导师评分', '最终得分', '是否通过', '是否已评', '答题次数', '提交时间', '用时(秒)', 'AI倾向', '导师点评']];
   for (const r of filtered) {
     const exam = exams.find(e => e.id === r.examId);
@@ -1967,7 +1966,7 @@ app.get('/api/mentor/records/export', mentorAuth, async (req, res) => {
     const aiLabel = ai.score !== undefined ? `${ai.score}分(${ai.level})` : '';
     rows.push([
       r.studentName,
-      panelLabels[r.panel] || r.panel || '',
+      await exportPanelLabel(r.panel),
       r.examId,
       exam ? exam.title : r.examId,
       r.autoScore || 0,
