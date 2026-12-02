@@ -2010,7 +2010,9 @@ function renderQBankContent(){
 
   // 固定整卷专项不开放增删改（避免误删导致整卷题量不足），但应可查看与导出。
   // 场景化 5 场共用一个题库文件；音频专项 10 场各自成卷，均纳入题库管理只读展示。
-  const READONLY_PANELS = ['audio', 'lcd'];
+  // 音频专项为固定整卷只读；液晶三讲允许改题，但固定卷不允许增删，保护 24 题/100 分结构。
+  const READONLY_PANELS = ['audio'];
+  const EDIT_ONLY_PANELS = ['lcd'];
   const panels = getAllModuleIds().filter(p => p !== 'scene');
   let totalQ = 0;
   for (const p of panels){
@@ -2051,12 +2053,13 @@ function renderQBankContent(){
       if (questions.length === 0) continue;
 
       const readonly = READONLY_PANELS.includes(p);
+      const editOnly = EDIT_ONLY_PANELS.includes(p);
       html += `<div class="card" style="margin-bottom:12px">
         <div class="card-title" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-          <span>${escapeHtml(g.title)} <span style="font-size:12px;color:var(--text-sec);font-weight:400">（${questions.length}题）</span>${readonly ? ' <span class="badge badge-audio">固定卷 · 只读</span>' : ''}</span>
+          <span>${escapeHtml(g.title)} <span style="font-size:12px;color:var(--text-sec);font-weight:400">（${questions.length}题）</span>${readonly ? ' <span class="badge badge-audio">固定卷 · 只读</span>' : (editOnly ? ' <span class="badge badge-lcd">固定卷 · 可改题</span>' : '')}</span>
           <span style="display:flex;gap:6px;flex-shrink:0">
             <button class="btn btn-sm btn-success" onclick="APP.openExportQuestionBank('${jsEscape(g.examId)}','${jsEscape(g.title)}',${Number(g.examCount) || 0},${Number(g.bankCount) || 0})" title="导出该考试题库为 Word，可线下打印做题">📄 导出Word</button>
-            ${readonly ? '' : `<button class="btn btn-sm btn-primary" onclick="APP.openAddQuestion('${p}','${g.examId}','${jsEscape(g.title)}')">+ 新增题目</button>`}
+            ${(readonly || editOnly) ? '' : `<button class="btn btn-sm btn-primary" onclick="APP.openAddQuestion('${p}','${g.examId}','${jsEscape(g.title)}')">+ 新增题目</button>`}
           </span>
         </div>
         <div style="max-height:600px;overflow-y:auto">
@@ -2076,8 +2079,8 @@ function renderQBankContent(){
                   ${q.examineRule ? `<div style="font-size:12px;color:#92400e;margin-top:2px">评分标准：${escapeHtml(q.examineRule)}</div>` : ''}
                 </div>
                 <div style="display:flex;gap:4px;flex-shrink:0">
-                  ${readonly ? '' : `<button class="btn btn-sm btn-outline" onclick="APP.openEditQuestion('${p}','${g.examId}','${q.id}')">编辑</button>
-                  <button class="btn btn-sm btn-danger" onclick="APP.deleteQuestion('${p}','${g.examId}','${q.id}')">删除</button>`}
+                  ${readonly ? '' : `<button class="btn btn-sm btn-outline" onclick="APP.openEditQuestion('${p}','${g.examId}','${q.id}')">编辑</button>`}
+                  ${(readonly || editOnly) ? '' : `<button class="btn btn-sm btn-danger" onclick="APP.deleteQuestion('${p}','${g.examId}','${q.id}')">删除</button>`}
                 </div>
               </div>
             </div>`;
@@ -2241,6 +2244,7 @@ async function openEditQuestion(panel, examId, questionId){
           <select class="form-select" id="editType">
             <option value="single" ${q.type==='single'?'selected':''}>单选题</option>
             <option value="multiple" ${q.type==='multiple'?'selected':''}>多选题</option>
+            <option value="fill" ${q.type==='fill'?'selected':''}>填空题</option>
             <option value="judge" ${q.type==='judge'?'selected':''}>判断题</option>
             <option value="short" ${q.type==='short'?'selected':''}>简答题</option>
           </select>
@@ -2254,11 +2258,11 @@ async function openEditQuestion(panel, examId, questionId){
           <textarea class="form-textarea" id="editOptions" rows="4">${(q.options||[]).join('\n')}</textarea>
         </div>
         <div class="form-group">
-          <label class="form-label">正确答案</label>
+          <label class="form-label">正确答案（简答题可留空，填参考答案即可）</label>
           <input class="form-input" id="editAnswer" value="${q.type==='judge' ? (q.answer==='A'||q.answer===true?'对':'错') : escapeHtml(q.answer||'')}">
         </div>
         <div class="form-group">
-          <label class="form-label">简答关键词（逗号分隔）</label>
+          <label class="form-label">简答关键词（逗号分隔，可留空）</label>
           <input class="form-input" id="editKeywords" value="${escapeHtml(q.keywords||'')}">
         </div>
         <div class="form-group">
@@ -2266,8 +2270,12 @@ async function openEditQuestion(panel, examId, questionId){
           <input class="form-input" id="editPoints" type="number" value="${q.points||5}" min="1" max="20">
         </div>
         <div class="form-group">
-          <label class="form-label">解析/说明</label>
-          <textarea class="form-textarea" id="editExplain" rows="3">${escapeHtml(q.explanation||'')}</textarea>
+          <label class="form-label">参考答案 / 解析</label>
+          <textarea class="form-textarea" id="editExplain" rows="5">${escapeHtml(q.explain || q.explanation || '')}</textarea>
+        </div>
+        <div class="form-group">
+          <label class="form-label">简答评分细则（仅简答题使用）</label>
+          <textarea class="form-textarea" id="editRule" rows="5" placeholder="例如：①…6分；②…4分">${escapeHtml(q.examineRule||'')}</textarea>
         </div>
       </div>
       <div class="modal-footer">
@@ -2285,18 +2293,24 @@ async function saveEditQuestion(panel, examId, questionId){
   let answer = $('#editAnswer').value.trim();
   const keywords = $('#editKeywords').value.trim();
   const points = parseInt($('#editPoints').value) || 5;
-  const explanation = $('#editExplain').value.trim();
+  const explain = $('#editExplain').value.trim();
+  const examineRule = $('#editRule') ? $('#editRule').value.trim() : '';
   if (!question){ showToast('请输入题目内容','error'); return; }
-  if (!answer){ showToast('请输入正确答案','error'); return; }
+  if (type !== 'short' && !answer){ showToast('请输入正确答案','error'); return; }
+  if (type === 'short' && !explain){ showToast('请填写参考答案','error'); return; }
   // 判断题答案转换：对/错 → A/B
   if (type === 'judge') {
     if (answer === '对' || answer === '正确') answer = 'A';
     else if (answer === '错' || answer === '错误') answer = 'B';
   }
   const options = optionsStr ? optionsStr.split('\n').filter(Boolean) : [];
+  // 保留原题的默认评分方式：简答题沿用原 manual 标记，改成客观题时清除 manual
+  const group = (_qbankData.questions[panel]||[]).find(g => g.examId === examId);
+  const orig = ((group && group.questions)||[]).find(q => q.id === questionId);
+  const manual = type === 'short' ? (orig && orig.type === 'short' ? !!orig.manual : true) : false;
   try {
     const res = await api(`/api/mentor/questions/${examId}/${questionId}`, {
-      method:'PUT', body:JSON.stringify({ type, question, options, answer, keywords, points, explanation })
+      method:'PUT', body:JSON.stringify({ type, question, options, answer, keywords, points, explain, explanation: explain, examineRule, manual })
     });
     if (res.success){
       showToast('题目已更新','success');

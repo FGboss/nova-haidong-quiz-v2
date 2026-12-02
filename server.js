@@ -676,6 +676,10 @@ function applyUserEdit(oldUsername, patch, editor) {
 const questionCache = new Map(); // 内存缓存，文件丢失时作为首要回退
 
 function loadQuestions(filePath) {
+  // 可编辑的固定卷：优先用内存/Supabase 缓存，保证导师改题后重启也不回退到仓库原始题库
+  if (EDITABLE_FIXED_FILES.has(filePath) && questionCache.has(filePath)) {
+    return normalizeQuestionBank(questionCache.get(filePath));
+  }
   const fullPath = path.join(__dirname, 'questions', filePath);
   if (!fs.existsSync(fullPath)) {
     // 内存缓存回退（从 Supabase 预加载的）
@@ -728,6 +732,23 @@ async function preloadQuestionCache() {
     } catch(e) {
       console.error('[cache] Preload error:', filePath, e.message);
     }
+  }
+  // 液晶三讲：Supabase 有编辑后的缓存就以缓存为准；没有则读取仓库文件建立初始缓存
+  try {
+    const fixedExams = (await getAllExams()).filter(e => EDITABLE_FIXED_EXAM_IDS.has(e.id) && e.questionFile);
+    for (const e of fixedExams) {
+      const key = 'question_file_' + e.questionFile.replace(/\//g, '_');
+      const data = await db.readJSON(key);
+      if (data && data.length > 0) {
+        questionCache.set(e.questionFile, data);
+        loaded++;
+        console.log('[cache] Preloaded editable fixed paper from Supabase:', e.questionFile, `(${data.length} questions)`);
+      } else {
+        loadQuestions(e.questionFile); // 从仓库文件建立初始缓存
+      }
+    }
+  } catch(e) {
+    console.error('[cache] Preload fixed papers error:', e.message);
   }
   if (loaded > 0) console.log(`[cache] Total preloaded: ${loaded} question files`);
 }
@@ -2706,13 +2727,18 @@ app.get('/api/mentor/questions/export', mentorAuth, async (req, res) => {
   }
 });
 
+// 液晶三讲是固定整卷，但允许导师修正题目内容（不允许增删，保护 24 题/100 分结构）
+const EDITABLE_FIXED_EXAM_IDS = new Set(['lcdT1', 'lcdT2', 'lcdT3']);
+// 这三份题库以 Supabase 缓存为准，避免 Render 重启后文件回到仓库原始版本、编辑丢失
+const EDITABLE_FIXED_FILES = new Set(['lcd/lcdT1.js', 'lcd/lcdT2.js', 'lcd/lcdT3.js']);
+
 app.put('/api/mentor/questions/:examId/:questionId', mentorAuth, async (req, res) => {
   const { examId, questionId } = req.params;
   const updated = req.body;
   const exam = (await getAllExams()).find(e => e.id === examId);
   if (!exam) return res.status(404).json({ error: '考试不存在' });
-  // 固定整卷（音频/场景等）题量与分值已锁定，禁止改题，避免破坏整卷结构
-  if (exam.fixed) return res.status(403).json({ error: '该专项为固定整卷，题库只读，不支持编辑' });
+  // 固定整卷默认只读；液晶三讲开放「改题」，避免误改整卷题量与结构
+  if (exam.fixed && !EDITABLE_FIXED_EXAM_IDS.has(exam.id)) return res.status(403).json({ error: '该专项为固定整卷，题库只读，不支持编辑' });
   const questions = loadQuestions(exam.questionFile);
   const idx = questions.findIndex(q => q.id === questionId);
   if (idx < 0) return res.status(404).json({ error: '题目不存在' });
