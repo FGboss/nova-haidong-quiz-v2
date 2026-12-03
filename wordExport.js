@@ -365,6 +365,7 @@ function buildAnswerEntry(q, no) {
     const runs = [t(`${no}. `, { bold: true })];
     runs.push(t(ans ? `参考答案：${ans}` : '参考答案：见解析'));
     if (exp) runs.push({ break: true }, t(`解析：${exp}`, { color: '555555' }));
+    if (q.examineRule) runs.push({ break: true }, t(`评分细则：${q.examineRule}`, { color: '555555' }));
     return p(runs, { after: 80 });
   }
 
